@@ -4,10 +4,19 @@
 //! expressions plus lightweight scanners that skip comments and string literals when
 //! looking for the end of a block. File contents are never altered by this module.
 
+mod blocks;
 mod languages;
-mod scan;
+mod lexer;
+mod signature;
+mod source;
 
-use regex::Captures;
+use blocks::Block;
+use languages::{Language, Rule};
+use signature::{Position, Signature};
+use source::Source;
+
+/// Longer labels are truncated.
+const MAX_LABEL_CHARS: usize = 120;
 
 /// A symbol found in a source file. Line numbers are 1-based and inclusive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,64 +27,6 @@ pub struct Symbol {
     pub bytes: usize,
     pub children: Vec<Symbol>,
 }
-
-/// How the extent of a symbol is determined once its first line is known.
-#[derive(Debug, Clone, Copy)]
-enum Block {
-    /// `{ ... }`, skipping comments and strings.
-    Braces,
-    /// Python-style indentation.
-    Indent,
-    /// `... end` keywords (Ruby).
-    Ruby,
-    /// `... end` / `until` keywords (Lua).
-    Lua,
-    /// `do ... done` (shell loops).
-    Shell,
-    /// The symbol occupies only its first line.
-    Line,
-}
-
-/// Comment and string syntax used by the brace scanner.
-struct Syntax {
-    line_comments: &'static [&'static str],
-    block_comments: bool,
-    /// Backtick strings may span multiple lines (JavaScript templates, Go raw strings).
-    multiline_backticks: bool,
-    /// `/.../` regular expression literals (JavaScript).
-    regex_literals: bool,
-    /// Double-quoted strings may span lines, and `r#"..."#` raw strings exist (Rust).
-    rust_strings: bool,
-}
-
-/// Parameter list collected from a declaration, plus the text following its `)`.
-#[derive(Default)]
-struct Signature {
-    params: String,
-    after: String,
-    close: Option<(usize, usize)>,
-}
-
-type Label = fn(&Captures, &Signature) -> Option<String>;
-
-struct Rule {
-    re: regex::Regex,
-    block: Block,
-    /// Minimum number of lines for the symbol to be reported (used to skip short loops).
-    min_lines: usize,
-    /// The pattern ends just after `(`; collect the balanced parameter list.
-    params: bool,
-    label: Label,
-}
-
-struct Language {
-    syntax: Syntax,
-    /// Only match rules on lines that start a statement (Python).
-    statements_only: bool,
-    rules: Vec<Rule>,
-}
-
-const MAX_LABEL_CHARS: usize = 120;
 
 /// Return the nested outline of `content`, choosing a parser from the file extension.
 pub fn outline(path: &str, content: &str) -> Vec<Symbol> {
@@ -91,67 +42,70 @@ pub fn outline(path: &str, content: &str) -> Vec<Symbol> {
 }
 
 fn flat_outline(language: &Language, content: &str) -> Vec<Symbol> {
-    let source = scan::Source::new(content);
-    if source.is_empty() {
-        return Vec::new();
-    }
+    let source = Source::new(content);
     let code_lines = if language.statements_only {
-        scan::python_statement_starts(&source.text)
+        lexer::python_statement_starts(&source.text)
     } else {
-        scan::code_line_starts(&source.text, &language.syntax)
+        lexer::code_line_starts(&source.text, &language.syntax)
     };
+    (0..source.len())
+        .filter(|&line| code_lines[line])
+        .filter_map(|line| symbol_at(language, &source, &code_lines, line))
+        .collect()
+}
 
-    let mut symbols = Vec::new();
-    for (index, text) in source.text.iter().enumerate() {
-        if !code_lines[index] {
-            continue;
+/// The symbol declared on `line` (0-based), according to the first rule that matches.
+fn symbol_at(
+    language: &Language,
+    source: &Source,
+    code_lines: &[bool],
+    line: usize,
+) -> Option<Symbol> {
+    let (rule, label, signature) = language
+        .rules
+        .iter()
+        .find_map(|rule| apply(rule, source, line))?;
+    let lines = &source.text;
+    let end = match rule.block {
+        Block::Braces => {
+            let from = signature.close.unwrap_or(Position { line, column: 0 });
+            blocks::brace_end(lines, from, &language.syntax)
         }
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let lead = text.len() - text.trim_start().len();
-        for rule in &language.rules {
-            let Some(captures) = rule.re.captures(trimmed) else {
-                continue;
-            };
-            let signature = if rule.params {
-                let open = lead + captures.get(0).map_or(0, |m| m.end());
-                match scan::signature(&source.text, index, open) {
-                    Some(signature) => signature,
-                    None => continue,
-                }
-            } else {
-                Signature::default()
-            };
-            let Some(label) = (rule.label)(&captures, &signature) else {
-                continue;
-            };
-            let end = match rule.block {
-                Block::Braces => {
-                    let from = signature.close.unwrap_or((index, 0));
-                    scan::brace_end(&source.text, from, &language.syntax)
-                }
-                Block::Indent => scan::indent_end(&source.text, index, &code_lines),
-                Block::Ruby => scan::ruby_end(&source.text, index),
-                Block::Lua => scan::lua_end(&source.text, index),
-                Block::Shell => scan::shell_loop_end(&source.text, index),
-                Block::Line => index,
-            };
-            let end = end.clamp(index, source.len() - 1);
-            if end - index + 1 >= rule.min_lines {
-                symbols.push(Symbol {
-                    label: tidy_label(&label),
-                    start: index + 1,
-                    end: end + 1,
-                    bytes: source.bytes(index, end),
-                    children: Vec::new(),
-                });
-            }
-            break;
-        }
-    }
-    symbols
+        Block::Indent => blocks::indent_end(lines, line, code_lines),
+        Block::Ruby => blocks::ruby_end(lines, line),
+        Block::Lua => blocks::lua_end(lines, line),
+        Block::Shell => blocks::shell_loop_end(lines, line),
+        Block::Line => line,
+    };
+    (end - line + 1 >= rule.min_lines).then(|| Symbol {
+        label: tidy_label(&label),
+        start: line + 1,
+        end: end + 1,
+        bytes: source.bytes(line, end),
+        children: Vec::new(),
+    })
+}
+
+/// Match `rule` against `line`, returning the symbol's label and parameter list.
+fn apply<'a>(
+    rule: &'a Rule,
+    source: &Source,
+    line: usize,
+) -> Option<(&'a Rule, String, Signature)> {
+    let text = source.text[line];
+    let captures = rule.pattern.captures(text.trim())?;
+    let signature = if rule.params {
+        let indent = text.len() - text.trim_start().len();
+        let open = Position {
+            line,
+            column: indent + captures.get_match().end(),
+        };
+        Signature::collect(&source.text, open)?
+    } else {
+        Signature::default()
+    };
+    let label = (rule.label)(&captures, &signature)?;
+    Some((rule, label, signature))
 }
 
 fn tidy_label(label: &str) -> String {

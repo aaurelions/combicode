@@ -1,9 +1,9 @@
 [package]
 name = "combicode"
-version = "4.1.0"
+version = "4.1.1"
 edition = "2024"
 rust-version = "1.88"
-description = "Pack a codebase into one LLM-friendly text file with a code map and exact line references"
+description = "Pack a codebase into one LLM-friendly file with a code map and line references"
 authors = ["A. Aurelions"]
 license = "MIT"
 repository = "https://github.com/aaurelions/combicode"

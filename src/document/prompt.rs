@@ -2,6 +2,8 @@
 
 use clap::ValueEnum;
 
+use super::MapStyle;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Preset {
     /// For source code: understand the project and cite files and lines.
@@ -11,16 +13,15 @@ pub enum Preset {
 }
 
 /// Which parts of the document exist, so the prompt describes only those.
-pub struct Layout {
-    pub map: bool,
-    pub outline: bool,
+pub struct Contents {
+    pub map: Option<MapStyle>,
     pub code: bool,
-    pub sizes: bool,
     /// Some files are listed without content.
     pub omitted: bool,
 }
 
-pub fn builtin(preset: Preset, project: &str, layout: &Layout) -> String {
+/// The prompt for a document about `project`.
+pub fn builtin(preset: Preset, project: &str, contents: &Contents) -> String {
     let mut paragraphs = Vec::new();
     paragraphs.push(match preset {
         Preset::Code => format!(
@@ -32,15 +33,15 @@ pub fn builtin(preset: Preset, project: &str, layout: &Layout) -> String {
     });
 
     let mut structure = Vec::new();
-    if layout.map {
+    if let Some(map) = contents.map {
         let mut fields = vec!["OL (line range in the original file)"];
-        if layout.code {
+        if contents.code {
             fields.push("ML (line range in this document)");
         }
-        if layout.sizes {
+        if map.sizes {
             fields.push("size");
         }
-        let symbols = if layout.outline {
+        let symbols = if map.outline {
             ", with the classes, functions and other symbols found in each file"
         } else {
             ""
@@ -50,9 +51,13 @@ pub fn builtin(preset: Preset, project: &str, layout: &Layout) -> String {
             join_words(&fields)
         ));
     }
-    if layout.code {
-        let order = if layout.map { " in map order" } else { "" };
-        let omitted = if layout.omitted {
+    if contents.code {
+        let order = if contents.map.is_some() {
+            " in map order"
+        } else {
+            ""
+        };
+        let omitted = if contents.omitted {
             " Files marked omitted=\"true\" are listed without their content."
         } else {
             ""
@@ -63,9 +68,9 @@ pub fn builtin(preset: Preset, project: &str, layout: &Layout) -> String {
     }
     paragraphs.push(structure.join(" "));
 
-    paragraphs.push(match (preset, layout.code) {
+    paragraphs.push(match (preset, contents.code) {
         (Preset::Code, true) => {
-            let lookup = if layout.map {
+            let lookup = if contents.map.is_some() {
                 " Use ML ranges to find a file or symbol in this document."
             } else {
                 ""

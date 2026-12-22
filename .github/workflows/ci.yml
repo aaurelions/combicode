@@ -31,6 +31,16 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
+  scripts:
+    name: Lint scripts
+    runs-on: ubuntu-latest
+    env:
+      RUFF: ruff==0.16.1
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: pipx run "$RUFF" check scripts
+      - run: pipx run "$RUFF" format --check scripts
+
   msrv:
     name: Minimum supported Rust version
     runs-on: ubuntu-latest

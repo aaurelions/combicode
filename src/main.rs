@@ -1,26 +1,21 @@
 //! Combicode packs a codebase into one LLM-friendly text file with a code map and exact
 //! line references, and restores files from such a document.
 
-mod archive;
 mod cli;
+mod commands;
 mod document;
-mod files;
 mod fsx;
 mod outline;
-mod pack;
-mod prompt;
-mod report;
-mod restore;
-mod units;
+mod project;
+mod terminal;
 
 use std::process::ExitCode;
 
-use clap::Parser;
-
 use crate::cli::{Cli, Command};
+use crate::commands::{pack, restore};
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::from_args();
     let result = match &cli.command {
         Some(Command::Restore(args)) => restore::run(args),
         None => pack::run(&cli.pack),

@@ -5,15 +5,21 @@
 [![PyPI](https://img.shields.io/pypi/v/combicode.svg)](https://pypi.org/project/combicode/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Combicode packs a project into one text file that you can give to an LLM. The file contains:
+**Give an LLM your whole project in one file, with a map it can navigate by.**
 
-1. **A prompt** that tells the model what it is reading.
-2. **A code map**: the directory tree plus the classes and functions in each file, with line numbers and sizes.
-3. **The code**: every file, unchanged.
+![Project files flow into Combicode, which writes one document with a prompt, a code map and the code](https://raw.githubusercontent.com/aaurelions/combicode/main/docs/images/overview.svg)
+
+Combicode packs a project into one text file. The file contains:
+
+| | Section | What it gives the model |
+| --- | --- | --- |
+| 1 | **Prompt** | What it is reading and how to use it. |
+| 2 | **Code map** | The directory tree plus the classes and functions in each file, with line numbers and sizes. |
+| 3 | **Code** | Every file, unchanged. |
 
 Every line number in the map is exact, so you and the model can jump straight to any file or function.
 
-Combicode is a single native binary written in Rust. The npm and PyPI packages contain the same binary, so you do not need Rust, Node.js or Python beyond the tool you install it with.
+**Contents:** [Install](#install) · [Usage](#usage) · [Output](#output) · [Which files are included](#which-files-are-included) · [Restore files](#restore-files) · [Options](#options) · [Development](#development)
 
 ## Install
 
@@ -23,6 +29,8 @@ Combicode is a single native binary written in Rust. The npm and PyPI packages c
 | Python | `uvx combicode` or `pipx run combicode` | `pipx install combicode` or `pip install combicode` |
 | Homebrew | | `brew install aaurelions/tap/combicode` |
 | Cargo | | `cargo install combicode` |
+
+Combicode is a single native binary written in Rust. The npm and PyPI packages contain the same binary, so you do not need Rust, Node.js or Python beyond the tool you install it with.
 
 `npx combicode` needs only Node.js 18 or newer: npm downloads the prebuilt binary for your platform (Linux, macOS or Windows on x64 or ARM64) as an optional dependency. On other platforms, or if optional dependencies are disabled (`--omit=optional`), use `cargo install combicode`.
 
@@ -36,6 +44,8 @@ Run it in your project directory:
 combicode                     # saves combicode.txt
 ```
 
+![A terminal running combicode, then printing the project tree with functions and line ranges](https://raw.githubusercontent.com/aaurelions/combicode/main/docs/images/demo.svg)
+
 When you run it in a terminal, Combicode saves `combicode.txt`. When its output is redirected or piped, it writes to stdout instead, so both of these work:
 
 ```sh
@@ -43,7 +53,19 @@ combicode > combicode.txt
 combicode | pbcopy            # copy to the clipboard on macOS
 ```
 
-Status messages go to stderr, so they never end up in the file.
+Status messages go to stderr, so they never end up in the file:
+
+```text
+                 ┌─ terminal ───────────▶ combicode.txt
+             ┌───┴────┐
+combicode ──▶│ stdout │
+             └───┬────┘
+                 └─ pipe or redirect ───▶ the next command, or your file
+
+             ┌────────┐
+          ──▶│ stderr │─────────────────▶ summary and warnings (hide with -q)
+             └────────┘
+```
 
 To print to the terminal instead of saving a file, use `--stdout` (or `-o -`). With `--only-map --no-tags` this makes Combicode a `tree` with code outlines and line counts:
 
@@ -56,6 +78,14 @@ ctree src/                                     # like `tree src/`, with classes 
 `--no-tags` drops the `<code_map>` wrapper, which only helps an LLM find the section in a larger document. It works only when the map is the sole section. `-q` hides the summary line, which goes to stderr and would otherwise show up in the terminal.
 
 ### Choose what goes into the file
+
+| Options | Prompt | Map | Code |
+| --- | :---: | :---: | :---: |
+| *(none)* | ✅ | ✅ | ✅ |
+| `--no-prompt` | — | ✅ | ✅ |
+| `--no-map` | ✅ | — | ✅ |
+| `--no-code` | ✅ | ✅ | — |
+| `--only-map` | — | ✅ | — |
 
 ```sh
 combicode --no-prompt > no-prompt.txt          # map and code, without the prompt
@@ -76,7 +106,17 @@ combicode --omit-content 'data/,*.csv'         # list these in the map, but leav
 combicode ../other-project -o other.txt        # pack another directory
 ```
 
-Patterns use [gitignore syntax](https://git-scm.com/docs/gitignore#_pattern_format). A pattern without a slash, such as `hello` or `*.md`, matches at any depth, and a directory pattern matches everything inside it. Separate patterns with commas or repeat the option: `-i src/ -i '*.md'`.
+The patterns narrow down the files step by step:
+
+```text
+all files ──▶ ignore rules ──▶ --exclude ──▶ --include ──▶ --omit-content ──▶ document
+                   │               │             │               │
+                   ▼               ▼             ▼               ▼
+                skipped         skipped     skipped if      in the map,
+                                            no match        without content
+```
+
+Patterns use [gitignore syntax](https://git-scm.com/docs/gitignore#_pattern_format). A pattern without a slash, such as `hello` or `*.md`, matches at any depth, and a directory pattern matches everything inside it. Separate patterns with commas or repeat the option: `-i src/ -i '*.md'`. To pack a file that is skipped by default, negate it: `-e '!Cargo.lock'`.
 
 ## Output
 
@@ -120,7 +160,9 @@ For a small project, `combicode` produces this file (line numbers added for refe
 35  </code>
 ```
 
-Each map entry shows:
+Each map entry shows where to find the same lines in two places:
+
+![The map entry fn greet(name) points to lines 1-3 of the original file and lines 25-27 of the packed document](https://raw.githubusercontent.com/aaurelions/combicode/main/docs/images/line-references.svg)
 
 - **OL** (original lines): the line range in the source file. `fn greet(name) [OL: 1-3]` is lines 1–3 of `greet.js`.
 - **ML** (merged lines): the line range in the output file, so `sed -n '25,27p' combicode.txt` prints exactly `greet`. ML appears only when the code is included.
@@ -160,15 +202,23 @@ Combicode walks the directory and:
 
 - respects `.gitignore` (including nested ones, `.git/info/exclude` and your global gitignore) and `.ignore` files. Use `--no-gitignore` to turn this off;
 - respects a `.combicodeignore` file, in gitignore syntax, for project-specific rules that should not affect git;
-- skips [common non-source files](src/defaults.gitignore): `.git`, dependencies such as `node_modules` and `.venv`, build output such as `target` and `dist`, lockfiles, `.env` files, media and archives. `--no-gitignore` does not turn these off;
+- skips [common non-source files](https://github.com/aaurelions/combicode/blob/main/src/project/defaults.gitignore): `.git`, dependencies such as `node_modules` and `.venv`, build output such as `target` and `dist`, lockfiles, `.env` files, media and archives. `--no-gitignore` does not turn these off;
 - skips git submodules, symlinks, binary files and files that are not valid UTF-8 (with a warning);
 - never packs its own output file, or an earlier Combicode output lying in the project.
 
-Ignore rules are not secret detection. Check the file before you share it.
+> **Warning:** Ignore rules are not secret detection. Check the file before you share it.
 
 ## Restore files
 
 A Combicode file can be turned back into files:
+
+```text
+┌───────────┐   combicode    ┌───────────────┐   combicode restore   ┌───────────┐
+│  my-app/  │ ─────────────▶ │ combicode.txt │ ────────────────────▶ │ restored/ │
+└───────────┘                └───────────────┘                       └───────────┘
+      ▲                                                                    │
+      └───────────────────── identical, byte for byte ─────────────────────┘
+```
 
 ```sh
 combicode restore combicode.txt -o restored/       # recreate the files in restored/
@@ -221,6 +271,35 @@ combicode restore [OPTIONS] [INPUT]
 Exit status is 0 on success, 1 on errors and 2 on invalid options.
 
 > **Windows PowerShell 5.1** saves redirected output as UTF-16. Use `-o combicode.txt` instead of `>` there (PowerShell 7 is fine).
+
+## Development
+
+```text
+src/
+├── main.rs       entry point
+├── cli.rs        command-line options
+├── commands/     pack and restore
+├── project/      which files are selected, and reading them
+├── document/     the output format: prompt, code map, file records, parser
+├── outline/      finding symbols, with one file per language in languages/
+├── terminal/     the summary on stderr
+└── fsx.rs        atomic file writes
+tests/cli/        end-to-end tests that run the binary
+scripts/          packaging for GitHub releases, npm, PyPI and Homebrew
+```
+
+Run the same checks as CI:
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
+ruff check scripts && ruff format --check scripts
+```
+
+To support another language, add its rules to `src/outline/languages/` and its extensions to `for_extension` in `mod.rs`.
+
+To release, set the version in `Cargo.toml`, update the changelog, and push a matching tag such as `v1.2.3`. The version, description and links of every package come from `Cargo.toml`.
 
 ## License
 

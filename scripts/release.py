@@ -2,9 +2,12 @@
 """Package release binaries for GitHub Releases, npm, PyPI and Homebrew.
 
 Every package is built from the same release archives, so all channels ship identical
-binaries. Typical flow (see .github/workflows/release.yml):
+binaries. Versions, descriptions and links come from Cargo.toml. Typical flow (see
+.github/workflows/release.yml):
 
+    release.py check-tag v1.2.3
     release.py archive --target T --binary target/T/release/combicode --out dist
+    release.py checksums --dist dist
     release.py npm     --dist dist --out dist/npm
     release.py wheels  --dist dist --out dist/wheels
     release.py formula --dist dist > combicode.rb
@@ -29,11 +32,61 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REPOSITORY = "https://github.com/aaurelions/combicode"
 NPM_SCOPE = "@aaurelions"
-SUMMARY = "Pack a codebase into one LLM-friendly text file with a code map and exact line references"
-# Homebrew requires descriptions shorter than 80 characters.
-BREW_DESC = "Pack a codebase into one LLM-friendly file with a code map and line references"
+# Homebrew rejects formulae with longer descriptions.
+MAX_DESCRIPTION = 79
+
+
+@dataclass(frozen=True)
+class Package:
+    """The [package] table of Cargo.toml, the single source of package metadata."""
+
+    name: str
+    version: str
+    description: str
+    author: str
+    license: str
+    repository: str
+    keywords: tuple[str, ...]
+
+    @classmethod
+    def load(cls) -> Package:
+        with open(ROOT / "Cargo.toml", "rb") as manifest:
+            table = tomllib.load(manifest)["package"]
+        package = cls(
+            name=table["name"],
+            version=table["version"],
+            description=table["description"],
+            author=", ".join(table["authors"]),
+            license=table["license"],
+            repository=table["repository"],
+            keywords=tuple(table["keywords"]),
+        )
+        if not re.fullmatch(r"\d+\.\d+\.\d+", package.version):
+            sys.exit(f"Cargo.toml version {package.version!r} is not MAJOR.MINOR.PATCH")
+        if len(package.description) > MAX_DESCRIPTION:
+            sys.exit(f"Cargo.toml description is longer than {MAX_DESCRIPTION} characters")
+        return package
+
+    @property
+    def tag(self) -> str:
+        return f"v{self.version}"
+
+
+PACKAGE = Package.load()
+
+
+@dataclass(frozen=True)
+class PackedFile:
+    """A file inside an archive."""
+
+    name: str
+    data: bytes
+    executable: bool = False
+
+    @property
+    def mode(self) -> int:
+        return 0o755 if self.executable else 0o644
 
 
 @dataclass(frozen=True)
@@ -50,15 +103,15 @@ class Target:
 
     @property
     def executable(self) -> str:
-        return "combicode.exe" if self.windows else "combicode"
+        return f"{PACKAGE.name}.exe" if self.windows else PACKAGE.name
 
     @property
     def archive(self) -> str:
-        return f"combicode-{self.triple}.{'zip' if self.windows else 'tar.gz'}"
+        return f"{PACKAGE.name}-{self.triple}.{'zip' if self.windows else 'tar.gz'}"
 
     @property
     def npm_dir(self) -> str:
-        return f"combicode-{self.npm_os}-{self.npm_cpu}"
+        return f"{PACKAGE.name}-{self.npm_os}-{self.npm_cpu}"
 
     @property
     def npm_package(self) -> str:
@@ -88,11 +141,6 @@ def find_target(triple: str) -> Target:
     sys.exit(f"unsupported target {triple}; expected one of {', '.join(t.triple for t in TARGETS)}")
 
 
-def version() -> str:
-    with open(ROOT / "Cargo.toml", "rb") as manifest:
-        return tomllib.load(manifest)["package"]["version"]
-
-
 def available(dist: Path) -> list[tuple[Target, Path]]:
     found = [(t, dist / t.archive) for t in TARGETS if (dist / t.archive).is_file()]
     if not found:
@@ -115,8 +163,35 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def write_zip(destination: Path, files: list[PackedFile]) -> None:
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as zf:
+        for file in files:
+            info = zipfile.ZipInfo(file.name)  # A fixed date keeps archives reproducible.
+            info.external_attr = (stat.S_IFREG | file.mode) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, file.data)
+
+
+def write_tar(destination: Path, files: list[PackedFile]) -> None:
+    with tarfile.open(destination, "w:gz") as tf:
+        for file in files:
+            info = tarfile.TarInfo(file.name)
+            info.size = len(file.data)
+            info.mode = file.mode
+            tf.addfile(info, io.BytesIO(file.data))
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
 def cmd_version(_: argparse.Namespace) -> None:
-    print(version())
+    print(PACKAGE.version)
+
+
+def cmd_check_tag(args: argparse.Namespace) -> None:
+    if args.tag != PACKAGE.tag:
+        sys.exit(f"tag {args.tag} does not match the version in Cargo.toml ({PACKAGE.tag})")
 
 
 def cmd_archive(args: argparse.Namespace) -> None:
@@ -124,171 +199,166 @@ def cmd_archive(args: argparse.Namespace) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     destination = args.out / target.archive
     files = [
-        (target.executable, args.binary.read_bytes(), 0o755),
-        ("LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644),
-        ("README.md", (ROOT / "README.md").read_bytes(), 0o644),
+        PackedFile(target.executable, args.binary.read_bytes(), executable=True),
+        *(PackedFile(name, (ROOT / name).read_bytes()) for name in ("LICENSE", "README.md")),
     ]
-    if target.windows:
-        with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as zf:
-            for name, data, mode in files:
-                info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-                info.external_attr = (stat.S_IFREG | mode) << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
-                zf.writestr(info, data)
-    else:
-        with tarfile.open(destination, "w:gz") as tf:
-            for name, data, mode in files:
-                info = tarfile.TarInfo(name)
-                info.size = len(data)
-                info.mode = mode
-                tf.addfile(info, io.BytesIO(data))
+    write = write_zip if target.windows else write_tar
+    write(destination, files)
     print(destination)
 
 
+def cmd_checksums(args: argparse.Namespace) -> None:
+    lines = [f"{sha256(archive)}  {archive.name}" for _, archive in available(args.dist)]
+    destination = args.dist / "SHA256SUMS"
+    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(destination)
+
+
+def npm_manifest(name: str, description: str) -> dict:
+    """The package.json fields that every npm package shares."""
+    return {
+        "name": name,
+        "version": PACKAGE.version,
+        "description": description,
+        "homepage": f"{PACKAGE.repository}#readme",
+        "bugs": f"{PACKAGE.repository}/issues",
+        "repository": {"type": "git", "url": f"git+{PACKAGE.repository}.git"},
+        "license": PACKAGE.license,
+        "author": PACKAGE.author,
+    }
+
+
+def write_npm_platform_package(package: Path, target: Target, binary: bytes) -> None:
+    executable = package / "bin" / target.executable
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(binary)
+    executable.chmod(0o755)
+    shutil.copy(ROOT / "LICENSE", package)
+    (package / "README.md").write_text(
+        f"# {target.npm_package}\n\nThe `{target.triple}` binary of [{PACKAGE.name}]({PACKAGE.repository}). "
+        f"Install `{PACKAGE.name}` instead of this package.\n",
+        encoding="utf-8",
+    )
+    manifest = npm_manifest(target.npm_package, f"The {target.triple} binary of {PACKAGE.name}") | {
+        "os": [target.npm_os],
+        "cpu": [target.npm_cpu],
+        "files": [f"bin/{target.executable}"],
+        "preferUnplugged": True,
+    }
+    write_json(package / "package.json", manifest)
+
+
+def write_npm_main_package(package: Path) -> None:
+    shutil.copytree(ROOT / "npm" / PACKAGE.name, package)
+    for name in ("LICENSE", "README.md"):
+        shutil.copy(ROOT / name, package)
+    template = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    manifest = npm_manifest(PACKAGE.name, PACKAGE.description) | {
+        "keywords": list(PACKAGE.keywords),
+        **template,
+        "optionalDependencies": {target.npm_package: PACKAGE.version for target in TARGETS},
+    }
+    write_json(package / "package.json", manifest)
+
+
 def cmd_npm(args: argparse.Namespace) -> None:
-    release = version()
-    template = ROOT / "npm" / "combicode"
-    manifest = json.loads((template / "package.json").read_text(encoding="utf-8"))
     if args.out.exists():
         shutil.rmtree(args.out)
-
     for target, archive in available(args.dist):
         package = args.out / target.npm_dir
-        (package / "bin").mkdir(parents=True)
-        binary = package / "bin" / target.executable
-        binary.write_bytes(read_binary(target, archive))
-        binary.chmod(0o755)
-        shutil.copy(ROOT / "LICENSE", package / "LICENSE")
-        (package / "README.md").write_text(
-            f"# {target.npm_package}\n\nThe `{target.triple}` binary of "
-            f"[combicode]({REPOSITORY}). Install `combicode` instead of this package.\n",
-            encoding="utf-8",
-        )
-        platform_manifest = {
-            "name": target.npm_package,
-            "version": release,
-            "description": f"The {target.triple} binary of combicode",
-            "repository": manifest["repository"],
-            "license": manifest["license"],
-            "author": manifest["author"],
-            "os": [target.npm_os],
-            "cpu": [target.npm_cpu],
-            "files": [f"bin/{target.executable}"],
-            "preferUnplugged": True,
-        }
-        write_json(package / "package.json", platform_manifest)
+        write_npm_platform_package(package, target, read_binary(target, archive))
         print(package)
-
-    main = args.out / "combicode"
-    shutil.copytree(template, main)
-    shutil.copy(ROOT / "LICENSE", main / "LICENSE")
-    shutil.copy(ROOT / "README.md", main / "README.md")
-    manifest = {"name": manifest["name"], "version": release, **manifest}
-    manifest["optionalDependencies"] = {t.npm_package: release for t in TARGETS}
-    write_json(main / "package.json", manifest)
-    print(main)
+    main_package = args.out / PACKAGE.name
+    write_npm_main_package(main_package)
+    print(main_package)
 
 
-def write_json(path: Path, data: dict) -> None:
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+def wheel_metadata() -> str:
+    headers = [
+        "Metadata-Version: 2.4",
+        f"Name: {PACKAGE.name}",
+        f"Version: {PACKAGE.version}",
+        f"Summary: {PACKAGE.description}",
+        f"Author: {PACKAGE.author}",
+        f"License-Expression: {PACKAGE.license}",
+        "License-File: LICENSE",
+        f"Project-URL: Homepage, {PACKAGE.repository}",
+        f"Project-URL: Issues, {PACKAGE.repository}/issues",
+        f"Keywords: {','.join(PACKAGE.keywords)}",
+        "Classifier: Environment :: Console",
+        "Classifier: Topic :: Software Development",
+        "Description-Content-Type: text/markdown",
+    ]
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    return "\n".join([*headers, "", readme])
+
+
+def wheel_record(files: list[PackedFile], name: str) -> PackedFile:
+    """The RECORD file, which lists every file of the wheel including itself."""
+    record = io.StringIO()
+    writer = csv.writer(record, lineterminator="\n")
+    for file in files:
+        digest = base64.urlsafe_b64encode(hashlib.sha256(file.data).digest()).rstrip(b"=").decode()
+        writer.writerow([file.name, f"sha256={digest}", len(file.data)])
+    writer.writerow([name, "", ""])
+    return PackedFile(name, record.getvalue().encode())
 
 
 def cmd_wheels(args: argparse.Namespace) -> None:
-    release = version()
     args.out.mkdir(parents=True, exist_ok=True)
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    metadata = wheel_metadata().encode()
     license_text = (ROOT / "LICENSE").read_bytes()
-    metadata = "\n".join(
-        [
-            "Metadata-Version: 2.4",
-            "Name: combicode",
-            f"Version: {release}",
-            f"Summary: {SUMMARY}",
-            "Author: A. Aurelions",
-            "License-Expression: MIT",
-            "License-File: LICENSE",
-            f"Project-URL: Homepage, {REPOSITORY}",
-            f"Project-URL: Issues, {REPOSITORY}/issues",
-            "Keywords: llm,context,prompt,cli,codebase",
-            "Classifier: Environment :: Console",
-            "Classifier: Topic :: Software Development",
-            "Description-Content-Type: text/markdown",
-            "",
-            readme,
-        ]
-    )
-    dist_info = f"combicode-{release}.dist-info"
+    stem = f"{PACKAGE.name}-{PACKAGE.version}"
+    dist_info = f"{stem}.dist-info"
     for target, archive in available(args.dist):
-        tags = [f"py3-none-{tag}" for tag in target.wheel_tags]
-        wheel = "\n".join(
-            [
-                "Wheel-Version: 1.0",
-                "Generator: combicode release.py",
-                "Root-Is-Purelib: false",
-                *(f"Tag: {tag}" for tag in tags),
-                "",
-            ]
-        )
-        files = [
-            (f"combicode-{release}.data/scripts/{target.executable}", read_binary(target, archive), 0o755),
-            (f"{dist_info}/METADATA", metadata.encode(), 0o644),
-            (f"{dist_info}/WHEEL", wheel.encode(), 0o644),
-            (f"{dist_info}/licenses/LICENSE", license_text, 0o644),
+        wheel = [
+            "Wheel-Version: 1.0",
+            f"Generator: {PACKAGE.name} release.py",
+            "Root-Is-Purelib: false",
+            *(f"Tag: py3-none-{tag}" for tag in target.wheel_tags),
         ]
-        record = io.StringIO()
-        writer = csv.writer(record, lineterminator="\n")
-        for name, data, _ in files:
-            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
-            writer.writerow([name, f"sha256={digest}", len(data)])
-        writer.writerow([f"{dist_info}/RECORD", "", ""])
-        files.append((f"{dist_info}/RECORD", record.getvalue().encode(), 0o644))
-
-        name = f"combicode-{release}-py3-none-{'.'.join(target.wheel_tags)}.whl"
-        with zipfile.ZipFile(args.out / name, "w", zipfile.ZIP_DEFLATED) as zf:
-            for path, data, mode in files:
-                info = zipfile.ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))
-                info.external_attr = (stat.S_IFREG | mode) << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
-                zf.writestr(info, data)
-        print(args.out / name)
+        binary = read_binary(target, archive)
+        files = [
+            PackedFile(f"{stem}.data/scripts/{target.executable}", binary, executable=True),
+            PackedFile(f"{dist_info}/METADATA", metadata),
+            PackedFile(f"{dist_info}/WHEEL", "\n".join([*wheel, ""]).encode()),
+            PackedFile(f"{dist_info}/licenses/LICENSE", license_text),
+        ]
+        files.append(wheel_record(files, f"{dist_info}/RECORD"))
+        destination = args.out / f"{stem}-py3-none-{'.'.join(target.wheel_tags)}.whl"
+        write_zip(destination, files)
+        print(destination)
 
 
 def cmd_formula(args: argparse.Namespace) -> None:
-    release = version()
     blocks: dict[str, list[str]] = {"macos": [], "linux": []}
     for target, archive in available(args.dist):
         if target.brew is None:
             continue
         system, cpu = target.brew
-        url = f"{REPOSITORY}/releases/download/v{release}/{target.archive}"
+        url = f"{PACKAGE.repository}/releases/download/{PACKAGE.tag}/{target.archive}"
         blocks[system].append(f'    on_{cpu} do\n      url "{url}"\n      sha256 "{sha256(archive)}"\n    end')
     sections = "\n\n".join(
         f"  on_{system} do\n" + "\n".join(entries) + "\n  end" for system, entries in blocks.items() if entries
     )
     print(
-        f'''class Combicode < Formula
-  desc "{BREW_DESC}"
-  homepage "{REPOSITORY}"
-  version "{release}"
-  license "MIT"
+        f'''class {PACKAGE.name.capitalize()} < Formula
+  desc "{PACKAGE.description}"
+  homepage "{PACKAGE.repository}"
+  version "{PACKAGE.version}"
+  license "{PACKAGE.license}"
 
 {sections}
 
   def install
-    bin.install "combicode"
+    bin.install "{PACKAGE.name}"
   end
 
   test do
-    assert_match version.to_s, shell_output("#{{bin}}/combicode --version")
+    assert_match version.to_s, shell_output("#{{bin}}/{PACKAGE.name} --version")
   end
 end'''
     )
-
-
-def cmd_checksums(args: argparse.Namespace) -> None:
-    lines = [f"{sha256(archive)}  {archive.name}" for _, archive in available(args.dist)]
-    (args.dist / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(args.dist / "SHA256SUMS")
 
 
 def main() -> None:
@@ -296,6 +366,10 @@ def main() -> None:
     commands = parser.add_subparsers(required=True)
 
     commands.add_parser("version", help="print the version from Cargo.toml").set_defaults(run=cmd_version)
+
+    check_tag = commands.add_parser("check-tag", help="fail unless a release tag matches Cargo.toml")
+    check_tag.add_argument("tag")
+    check_tag.set_defaults(run=cmd_check_tag)
 
     archive = commands.add_parser("archive", help="create the release archive for one target")
     archive.add_argument("--target", required=True)
@@ -321,8 +395,6 @@ def main() -> None:
         command.set_defaults(run=run)
 
     args = parser.parse_args()
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version()):
-        sys.exit(f"Cargo.toml version {version()!r} is not MAJOR.MINOR.PATCH")
     args.run(args)
 
 

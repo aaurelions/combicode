@@ -1,10 +1,17 @@
 //! Command-line interface definition.
 
+use std::ffi::OsString;
+use std::fmt;
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{Args, CommandFactory, Parser, Subcommand};
 
-use crate::prompt::Preset;
+use crate::document::MapStyle;
+use crate::document::prompt::Preset;
+
+/// The file that `combicode` saves by default and `combicode restore` reads by default.
+pub const DEFAULT_DOCUMENT: &str = "combicode.txt";
 
 const EXAMPLES: &str = "\
 Examples:
@@ -17,11 +24,10 @@ Examples:
   combicode --omit-content 'fixtures/'    List files in the map without their content
   combicode restore context.txt -o out/   Recreate the packed files";
 
-/// Pack a codebase into one LLM-friendly text file with a code map and exact line references.
 #[derive(Debug, Parser)]
 #[command(
-    name = "combicode",
     version,
+    about,
     after_help = EXAMPLES,
     args_conflicts_with_subcommands = true,
     subcommand_precedence_over_arg = true
@@ -32,6 +38,47 @@ pub struct Cli {
 
     #[command(flatten)]
     pub pack: PackArgs,
+}
+
+impl Cli {
+    /// Parse the process arguments, exiting with a message if they are invalid.
+    pub fn from_args() -> Self {
+        let cli = Self::parse();
+        if cli.command.is_none()
+            && let Err(message) = cli.pack.validate()
+        {
+            Self::command()
+                .error(ErrorKind::ArgumentConflict, message)
+                .exit();
+        }
+        cli
+    }
+}
+
+/// A file, or stdin/stdout when given as `-`.
+#[derive(Debug, Clone)]
+pub enum Stream {
+    Standard,
+    File(PathBuf),
+}
+
+impl From<OsString> for Stream {
+    fn from(value: OsString) -> Self {
+        if value == "-" {
+            Self::Standard
+        } else {
+            Self::File(value.into())
+        }
+    }
+}
+
+impl fmt::Display for Stream {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Standard => f.write_str("-"),
+            Self::File(path) => path.display().fmt(f),
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -48,7 +95,7 @@ pub struct PackArgs {
 
     /// Write to FILE ("-" for stdout). Default: stdout, or combicode.txt when stdout is a terminal
     #[arg(short, long, value_name = "FILE")]
-    pub output: Option<PathBuf>,
+    pub output: Option<Stream>,
 
     /// Write to stdout even when it is a terminal (same as -o -)
     #[arg(long, conflicts_with = "output")]
@@ -139,11 +186,46 @@ pub struct PackArgs {
     pub quiet: bool,
 }
 
+impl PackArgs {
+    /// Whether the document starts with a prompt.
+    pub fn prompt_enabled(&self) -> bool {
+        !(self.no_prompt || self.only_map)
+    }
+
+    /// How to show the code map, or `None` to leave it out.
+    pub fn map_style(&self) -> Option<MapStyle> {
+        (!self.no_map).then_some(MapStyle {
+            outline: !self.no_outline,
+            sizes: !self.no_size,
+            tags: !self.no_tags,
+        })
+    }
+
+    /// Whether the document contains the file contents.
+    pub fn code_enabled(&self) -> bool {
+        !(self.no_code || self.only_map)
+    }
+
+    /// Check the combinations of options that clap attributes cannot express.
+    fn validate(&self) -> Result<(), &'static str> {
+        let other_sections = self.prompt_enabled() || self.code_enabled();
+        if self.no_map && !other_sections {
+            return Err("--no-prompt, --no-map and --no-code leave nothing to output");
+        }
+        // Without the tags the map is no longer a delimited section, so it cannot share the
+        // document with the prompt (which refers to <code_map>) or the code.
+        if self.no_tags && (self.no_map || other_sections) {
+            return Err("--no-tags needs the map to be the only section; add --only-map");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct RestoreArgs {
     /// Combicode document to read ("-" for stdin)
-    #[arg(default_value = "combicode.txt")]
-    pub input: PathBuf,
+    #[arg(default_value = DEFAULT_DOCUMENT)]
+    pub input: Stream,
 
     /// Directory to restore into
     #[arg(short, long, value_name = "DIR", default_value = ".")]
@@ -165,7 +247,6 @@ pub struct RestoreArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn definition_is_valid() {

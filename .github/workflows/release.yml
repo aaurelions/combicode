@@ -24,12 +24,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Check that the tag matches Cargo.toml
-        run: |
-          expected="v$(python scripts/release.py version)"
-          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version ($expected)"
-            exit 1
-          fi
+        run: python scripts/release.py check-tag "$GITHUB_REF_NAME"
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked
 

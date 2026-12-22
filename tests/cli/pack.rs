@@ -1,120 +1,11 @@
-use std::fs;
-use std::path::Path;
-use std::process::{Command, Output, Stdio};
+//! Packing a project into a document.
 
-use regex::Regex;
+use std::fs;
+use std::process::{Command, Stdio};
+
 use tempfile::TempDir;
 
-fn combicode(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_combicode"))
-        .current_dir(dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run combicode")
-}
-
-fn ok(dir: &Path, args: &[&str]) -> String {
-    let output = combicode(dir, args);
-    assert!(
-        output.status.success(),
-        "combicode {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).expect("stdout is UTF-8")
-}
-
-fn write(dir: &Path, path: &str, content: &str) {
-    let path = dir.join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, content).unwrap();
-}
-
-fn project() -> TempDir {
-    let dir = TempDir::new().unwrap();
-    write(
-        dir.path(),
-        "src/app.py",
-        "import os\n\n\nclass App:\n    def __init__(self):\n        self.items = []\n\n    def run(\n        self,\n        fast: bool = False,\n    ) -> int:\n        return 0\n",
-    );
-    write(
-        dir.path(),
-        "src/util.ts",
-        "export function add(a: number, b: number): number {\n  return a + b;\n}\n\nexport class Box {\n  constructor(value) {\n    this.value = value;\n  }\n}\n",
-    );
-    write(dir.path(), "src/windows.txt", "alpha\r\nbeta\r\n");
-    write(
-        dir.path(),
-        "src/no-newline.rs",
-        "fn main() {\n    println!(\"hi\");\n}",
-    );
-    write(dir.path(), "empty.md", "");
-    write(dir.path(), "README.md", "# Demo\n\nSome text.\n");
-    dir
-}
-
-/// Every file and symbol ML range must point at exactly the lines it describes.
-fn assert_line_references(document: &str, root: &Path) {
-    let lines: Vec<&str> = document.split('\n').collect();
-    let entry =
-        Regex::new(r"^([│ ]*)(?:├── |└── )(.+?) \[OL: (\d+)-(\d+) \| ML: (\d+)-(\d+)").unwrap();
-    let mut stack: Vec<(usize, String)> = Vec::new();
-    let mut checked = 0;
-    let map_end = lines.iter().position(|l| *l == "</code_map>").unwrap();
-    let map_start = lines.iter().position(|l| *l == "<code_map>").unwrap();
-    let mut current_file: Option<String> = None;
-    for line in &lines[map_start + 2..map_end] {
-        let depth = line.chars().take_while(|c| matches!(c, '│' | ' ')).count() / 4;
-        stack.truncate(depth);
-        let name = line
-            .trim_start_matches(['│', ' '])
-            .trim_start_matches("├── ")
-            .trim_start_matches("└── ");
-        let name = name.split(" [").next().unwrap().to_string();
-        let Some(c) = entry.captures(line) else {
-            stack.push((depth, name.trim_end_matches('/').to_string()));
-            continue;
-        };
-        let (ol_start, ol_end): (usize, usize) = (c[3].parse().unwrap(), c[4].parse().unwrap());
-        let (ml_start, ml_end): (usize, usize) = (c[5].parse().unwrap(), c[6].parse().unwrap());
-        assert_eq!(
-            ol_end - ol_start,
-            ml_end - ml_start,
-            "range sizes differ: {line}"
-        );
-        let path = stack
-            .iter()
-            .map(|(_, n)| n.as_str())
-            .chain([name.as_str()])
-            .collect::<Vec<_>>()
-            .join("/");
-        let source_path = if root.join(&path).is_file() {
-            current_file = Some(path.clone());
-            path.clone()
-        } else {
-            current_file.clone().expect("symbol belongs to a file")
-        };
-        let source = fs::read_to_string(root.join(&source_path)).unwrap();
-        let source_lines: Vec<&str> = source.split('\n').collect();
-        for (offset, ml) in (ml_start..=ml_end).enumerate() {
-            assert_eq!(
-                lines[ml - 1],
-                source_lines[ol_start - 1 + offset],
-                "ML {ml} of {line:?} does not match {source_path} line {}",
-                ol_start + offset
-            );
-        }
-        if source_path == path {
-            assert_eq!(
-                lines[ml_start - 2],
-                format!("<file path=\"{path}\" bytes=\"{}\">", source.len())
-            );
-        }
-        stack.push((depth, name));
-        checked += 1;
-    }
-    assert!(checked >= 8, "only {checked} entries checked");
-}
+use crate::support::{assert_line_references, combicode, ok, project, write};
 
 #[test]
 fn line_references_match_the_document() {
@@ -198,9 +89,10 @@ fn section_flags() {
         &["--stdout", "-o", "x.txt"],
         &["--not-an-option"],
     ] {
-        assert!(
-            !combicode(dir.path(), args).status.success(),
-            "{args:?} should fail"
+        assert_eq!(
+            combicode(dir.path(), args).status.code(),
+            Some(2),
+            "{args:?} should be rejected as invalid options"
         );
     }
 }
@@ -353,120 +245,6 @@ fn output_file_and_redirect_are_not_packed() {
 }
 
 #[test]
-fn restore_round_trip() {
-    let dir = project();
-    let root = dir.path();
-    write(
-        root,
-        "tricky/fences.md",
-        "<file path=\"x\" bytes=\"1\">\n</file>\n</code>\n",
-    );
-    write(
-        root,
-        "tricky/a space [%] & ü.txt",
-        "\u{feff}Привіт 🌍\nline\u{2028}sep\n",
-    );
-    let work = TempDir::new().unwrap();
-    let packed = work.path().join("packed.txt");
-    let restored = work.path().join("restored");
-    let (packed_arg, restored_arg) = (packed.to_str().unwrap(), restored.to_str().unwrap());
-    ok(root, &["-o", packed_arg, "--omit-content", "README.md"]);
-
-    let output = combicode(root, &["restore", packed_arg, "-o", restored_arg, "-n"]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success() && stderr.contains("Dry run: would restore 7 files into "),
-        "{stderr}"
-    );
-    assert!(!restored.exists());
-
-    ok(root, &["restore", packed_arg, "-o", restored_arg]);
-    for path in [
-        "src/app.py",
-        "src/util.ts",
-        "src/windows.txt",
-        "src/no-newline.rs",
-        "empty.md",
-        "tricky/fences.md",
-        "tricky/a space [%] & ü.txt",
-    ] {
-        assert_eq!(
-            fs::read(restored.join(path)).unwrap(),
-            fs::read(root.join(path)).unwrap(),
-            "{path}"
-        );
-    }
-    assert!(
-        !restored.join("README.md").exists(),
-        "omitted files are not restored"
-    );
-
-    write(&restored, "src/app.py", "changed\n");
-    let output = combicode(root, &["restore", packed_arg, "-o", restored_arg]);
-    assert!(String::from_utf8_lossy(&output.stderr).contains("exists, kept"));
-    assert_eq!(
-        fs::read_to_string(restored.join("src/app.py")).unwrap(),
-        "changed\n"
-    );
-    ok(
-        root,
-        &["restore", packed_arg, "-o", restored_arg, "--force"],
-    );
-    assert_eq!(
-        fs::read(restored.join("src/app.py")).unwrap(),
-        fs::read(root.join("src/app.py")).unwrap()
-    );
-
-    let packed_stdin = fs::File::open(&packed).unwrap();
-    let from_stdin = work.path().join("from-stdin");
-    let status = Command::new(env!("CARGO_BIN_EXE_combicode"))
-        .args(["restore", "-", "-q", "-o", from_stdin.to_str().unwrap()])
-        .stdin(packed_stdin)
-        .status()
-        .unwrap();
-    assert!(status.success() && from_stdin.join("src/app.py").is_file());
-
-    let map = work.path().join("map.txt");
-    ok(root, &["--only-map", "-o", map.to_str().unwrap()]);
-    let output = combicode(
-        root,
-        &["restore", map.to_str().unwrap(), "-o", restored_arg],
-    );
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("no <code> section"));
-}
-
-#[test]
-fn restore_rejects_unsafe_paths() {
-    let dir = TempDir::new().unwrap();
-    let root = dir.path();
-    write(
-        root,
-        "evil.txt",
-        "<code>\n<file path=\"../escape.txt\" bytes=\"2\">\nx\n</file>\n</code>\n",
-    );
-    let output = combicode(root, &["restore", "evil.txt", "-o", "out"]);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsafe file path"));
-    assert!(!root.join("escape.txt").exists());
-
-    #[cfg(unix)]
-    {
-        let outside = TempDir::new().unwrap();
-        fs::create_dir(root.join("out")).unwrap();
-        std::os::unix::fs::symlink(outside.path(), root.join("out/link")).unwrap();
-        write(
-            root,
-            "link.txt",
-            "<code>\n<file path=\"link/x.txt\" bytes=\"2\">\nx\n</file>\n</code>\n",
-        );
-        let output = combicode(root, &["restore", "link.txt", "-o", "out"]);
-        assert!(!output.status.success());
-        assert!(!outside.path().join("x.txt").exists());
-    }
-}
-
-#[test]
 fn errors_are_reported() {
     let dir = TempDir::new().unwrap();
     let output = combicode(dir.path(), &[]);
@@ -479,4 +257,29 @@ fn errors_are_reported() {
         version,
         format!("combicode {}\n", env!("CARGO_PKG_VERSION"))
     );
+}
+
+#[test]
+fn patterns_are_relative_to_the_project() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "app/app/inner.txt", "i\n");
+    write(dir.path(), "app/outer.txt", "o\n");
+    let map = ok(dir.path(), &["app", "--only-map", "-i", "/app/"]);
+    assert!(
+        map.contains("inner.txt") && !map.contains("outer.txt"),
+        "{map}"
+    );
+    let map = ok(dir.path(), &["app", "--only-map", "-e", "/app/"]);
+    assert!(
+        !map.contains("inner.txt") && map.contains("outer.txt"),
+        "{map}"
+    );
+}
+
+#[test]
+fn exclude_can_reinclude_defaults() {
+    let dir = project();
+    write(dir.path(), "Cargo.lock", "lock\n");
+    assert!(!ok(dir.path(), &["--only-map"]).contains("Cargo.lock"));
+    assert!(ok(dir.path(), &["--only-map", "-e", "!Cargo.lock"]).contains("Cargo.lock"));
 }

@@ -1,5 +1,22 @@
 # Changelog
 
+## [4.1.1](https://github.com/aaurelions/combicode/compare/v4.1.0...v4.1.1) (2026-12-22)
+
+### Fixes
+
+- `restore` reads documents made with `--no-map` whose files contain a `<code_map>` line.
+- `--include`, `--exclude` and `--omit-content` patterns match correctly when the packed directory contains a directory with its own name, such as `app/app/`.
+- `--no-tags` with other sections, and disabling every section, exit with status 2 like other invalid options.
+
+### Documentation
+
+- The README has animated illustrations, diagrams and a development guide.
+
+### Internal
+
+- The code is organized into `commands`, `project`, `document`, `outline` (one file per language) and `terminal` modules. The output format is unchanged.
+- Package metadata for npm, PyPI and Homebrew comes from `Cargo.toml` only, and CI lints the release script.
+
 ## [4.1.0](https://github.com/aaurelions/combicode/compare/v4.0.1...v4.1.0) (2026-10-14)
 
 ### Features

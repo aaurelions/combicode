@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 320" role="img" aria-labelledby="title desc">
+  <title id="title">How Combicode works</title>
+  <desc id="desc">Project files flow into Combicode, which writes one document made of a prompt, a code map and the code.</desc>
+  <style>
+    text { font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #c9d1d9; }
+    .label { font: 600 13px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #8b949e; }
+    .brand { font: 700 19px system-ui, -apple-system, "Segoe UI", sans-serif; fill: #ffffff; }
+    .small { font-size: 12px; fill: #8b949e; }
+    .card { fill: #161b22; stroke: #30363d; }
+    .wire { fill: none; stroke: #30363d; stroke-width: 2; }
+    .flow { fill: none; stroke: #58a6ff; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 10 90; animation: flow 2.4s linear infinite; }
+    .late { animation-delay: -0.8s; }
+    .later { animation-delay: -1.6s; }
+    .glow { fill: none; stroke: #58a6ff; stroke-width: 2; animation: glow 2.4s ease-in-out infinite; }
+    .section { animation: section 7.2s ease-in-out infinite; }
+    .second { animation-delay: 0.5s; }
+    .third { animation-delay: 1s; }
+    @keyframes flow { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+    @keyframes glow { 50% { opacity: 0.25; } }
+    @keyframes section { 0%, 40%, 100% { opacity: 1; } 15%, 25% { opacity: 0.35; } }
+    @media (prefers-reduced-motion: reduce) {
+      .flow, .glow, .section { animation: none; }
+      .flow { stroke-dasharray: none; stroke-width: 2; }
+    }
+  </style>
+
+  <rect x="1" y="1" width="878" height="318" rx="14" fill="#0d1117" stroke="#30363d"/>
+
+  <text class="label" x="40" y="42">YOUR PROJECT</text>
+  <g>
+    <rect class="card" x="40" y="60" width="190" height="52" rx="8"/>
+    <rect x="40" y="60" width="5" height="52" rx="2.5" fill="#f1e05a"/>
+    <text x="62" y="91">src/greet.js</text>
+    <rect class="card" x="40" y="134" width="190" height="52" rx="8"/>
+    <rect x="40" y="134" width="5" height="52" rx="2.5" fill="#f1e05a"/>
+    <text x="62" y="165">src/index.js</text>
+    <rect class="card" x="40" y="208" width="190" height="52" rx="8"/>
+    <rect x="40" y="208" width="5" height="52" rx="2.5" fill="#3fb950"/>
+    <text x="62" y="239">package.json</text>
+  </g>
+  <text class="small" x="40" y="290">.gitignore respected</text>
+
+  <path class="wire" d="M230 86 C300 86 300 160 360 160"/>
+  <path class="wire" d="M230 160 H360"/>
+  <path class="wire" d="M230 234 C300 234 300 160 360 160"/>
+  <path class="wire" d="M520 160 H590"/>
+  <path class="flow" pathLength="100" d="M230 86 C300 86 300 160 360 160"/>
+  <path class="flow late" pathLength="100" d="M230 160 H360"/>
+  <path class="flow later" pathLength="100" d="M230 234 C300 234 300 160 360 160"/>
+  <path class="flow" pathLength="100" d="M520 160 H590"/>
+
+  <rect x="360" y="122" width="160" height="76" rx="14" fill="#1f6feb"/>
+  <rect class="glow" x="354" y="116" width="172" height="88" rx="18"/>
+  <text class="brand" x="440" y="167" text-anchor="middle">combicode</text>
+
+  <text class="label" x="590" y="42">ONE FILE FOR YOUR LLM</text>
+  <rect class="card" x="590" y="60" width="250" height="230" rx="10"/>
+  <text class="small" x="606" y="84">combicode.txt</text>
+  <g class="section">
+    <rect x="606" y="98" width="218" height="38" rx="6" fill="#2d2140" stroke="#8957e5"/>
+    <text x="620" y="122">1  prompt</text>
+  </g>
+  <g class="section second">
+    <rect x="606" y="146" width="218" height="52" rx="6" fill="#12281b" stroke="#3fb950"/>
+    <text x="620" y="168">2  &lt;code_map&gt;</text>
+    <text class="small" x="647" y="187">tree + line numbers</text>
+  </g>
+  <g class="section third">
+    <rect x="606" y="208" width="218" height="68" rx="6" fill="#10233d" stroke="#58a6ff"/>
+    <text x="620" y="232">3  &lt;code&gt;</text>
+    <text class="small" x="647" y="252">every file, unchanged</text>
+  </g>
+</svg>

@@ -1,7 +1,7 @@
 //! Human-readable numbers.
 
 /// Format a byte count with binary units, e.g. `512B`, `1.5KB`, `2MB`.
-pub fn format_size(bytes: u64) -> String {
+pub fn format_size(bytes: usize) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -33,6 +33,12 @@ pub fn format_count(value: usize) -> String {
     out
 }
 
+/// Format a number of files, e.g. `1 file` or `1,234 files`.
+pub fn format_files(count: usize) -> String {
+    let noun = if count == 1 { "file" } else { "files" };
+    format!("{} {noun}", format_count(count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,5 +59,7 @@ mod tests {
         assert_eq!(format_count(999), "999");
         assert_eq!(format_count(1000), "1,000");
         assert_eq!(format_count(1234567), "1,234,567");
+        assert_eq!(format_files(1), "1 file");
+        assert_eq!(format_files(1000), "1,000 files");
     }
 }

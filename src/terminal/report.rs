@@ -20,28 +20,28 @@ pub struct Report {
 
 impl Report {
     /// A report for a completed action, marked with a check.
-    pub fn done(headline: String) -> Self {
+    pub fn done(headline: impl Into<String>) -> Self {
         Self {
-            headline,
+            headline: headline.into(),
             success: true,
             rows: Vec::new(),
         }
     }
 
     /// A report for an action that was only previewed, without the check.
-    pub fn preview(headline: String) -> Self {
+    pub fn preview(headline: impl Into<String>) -> Self {
         Self {
-            headline,
+            headline: headline.into(),
             success: false,
             rows: Vec::new(),
         }
     }
 
-    pub fn row(&mut self, label: &'static str, value: String) {
-        self.rows.push((label, value));
+    pub fn row(&mut self, label: &'static str, value: impl Into<String>) {
+        self.rows.push((label, value.into()));
     }
 
-    pub fn render(&self, color: bool) -> String {
+    fn render(&self, color: bool) -> String {
         let paint = |code: &str, text: &str| {
             if color {
                 format!("\x1b[{code}m{text}\x1b[0m")
@@ -84,17 +84,14 @@ mod tests {
 
     #[test]
     fn aligns_rows() {
-        let mut report = Report::done("Packed 2 files into out.txt".to_string());
-        report.row("Source", "1KB".to_string());
-        report.row("Skipped", "1 binary".to_string());
+        let mut report = Report::done("Packed 2 files into out.txt");
+        report.row("Source", "1KB");
+        report.row("Skipped", "1 binary");
         assert_eq!(
             report.render(false),
             "✓ Packed 2 files into out.txt\n  Source   1KB\n  Skipped  1 binary\n"
         );
-        assert_eq!(
-            Report::preview("Dry run".to_string()).render(false),
-            "Dry run\n"
-        );
+        assert_eq!(Report::preview("Dry run").render(false), "Dry run\n");
         assert!(report.render(true).contains("\x1b[32m✓\x1b[0m"));
     }
 }
